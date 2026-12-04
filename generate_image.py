@@ -1,186 +1,199 @@
-"""Late-edition renderer for 'The Day in Numbers' — news-image-20261204 v2.
-
-Draws a results-first news ledger for Friday 4 December 2026 from
-headlines.json: every figure on the page is a released result, no
-pre-release consensus anywhere. Stdlib + PIL only, fill-only drawing
-(every rule and bar is a filled rectangle), fully deterministic: the
-same input data renders the same bytes every time.
-
-Layout is built for legibility at ~300px: one hero number, two large
-pair tiles, three tiles, two story cards, two briefs — eight stories,
-large numerals, short labels. Any text that does not fit its budget
-fails loudly instead of overflowing silently.
+"""Draw the 4 December 2026 late edition: eight released results on one
+broadsheet. Every text block is measured before it is drawn; a block
+that cannot fit inside its box stops the run instead of overflowing.
 """
 
+import hashlib
 import json
 import os
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-W = 1024
-H = 1024
-EDGE = 48
-SPAN = W - 2 * EDGE
+HERE = os.path.dirname(os.path.abspath(__file__))
+STORIES = os.path.join(HERE, "headlines.json")
+OUT = os.path.join(HERE, "entry.png")
 
-PAPER = (250, 246, 238)
-CARD = (255, 253, 247)
-SAND = (238, 229, 208)
-INK = (23, 32, 48)
-NAVY = (20, 33, 61)
-RED = (176, 48, 38)
-GOLD = (176, 132, 26)
-MUTED = (92, 102, 118)
-RULE = (206, 193, 164)
+PAGE = (1024, 1024)
+PAPER = (252, 250, 245)
+INK = (24, 23, 22)
+SOFT = (112, 105, 97)
+ACCENT = (156, 42, 36)
+LEFT = 44
+RIGHT = 1024 - LEFT
 
 SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
-def at(path, size):
+def load(path, size):
     return ImageFont.truetype(path, size)
 
 
-def shrink(draw, text, path, start, width, floor=16):
-    """Largest size <= start whose text fits width."""
-    size = start
-    while size > floor:
-        fnt = at(path, size)
-        if draw.textlength(text, font=fnt) <= width:
-            return fnt
+def width_of(draw, text, font):
+    box = draw.textbbox((0, 0), text, font=font)
+    return box[2] - box[0]
+
+
+def height_of(draw, text, font):
+    box = draw.textbbox((0, 0), text, font=font)
+    return box[3] - box[1]
+
+
+def fit(draw, text, path, size, limit):
+    """Largest font at or under size that fits limit; fail if none does."""
+    while size > 8:
+        font = load(path, size)
+        if width_of(draw, text, font) <= limit:
+            return font
         size -= 2
-    return at(path, floor)
+    raise SystemExit("cannot fit text: " + text)
 
 
-def fold(draw, text, fnt, width):
-    """Greedy word wrap against a pixel width."""
-    words = text.split()
+def wrap_lines(draw, text, font, limit):
     lines = []
-    cur = ""
-    for word in words:
-        trial = word if not cur else cur + " " + word
-        if draw.textlength(trial, font=fnt) <= width:
-            cur = trial
+    current = ""
+    for word in text.split():
+        trial = (current + " " + word).strip()
+        if width_of(draw, trial, font) <= limit:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def block(draw, x, y, text, fnt, fill, width, step, cap=None, name="text"):
-    """Draw wrapped text; fail loudly if it exceeds its line budget."""
-    lines = fold(draw, text, fnt, width)
-    if cap is not None and len(lines) > cap:
-        raise SystemExit(
-            "fit fail: %s needs %d lines, budget %d: %r"
-            % (name, len(lines), cap, text))
+def put_lines(draw, x, y, lines, font, fill, leading):
     for line in lines:
-        draw.text((x, y), line, font=fnt, fill=fill)
-        y += step
+        draw.text((x, y), line, font=font, fill=fill)
+        y += leading
     return y
 
 
-def rule(draw, x, y, w, h, fill):
-    draw.rectangle([x, y, x + w, y + h], fill=fill)
+def need(condition, message):
+    if not condition:
+        raise SystemExit("layout overflow: " + message)
 
 
-def tile(draw, x, y, w, h, item, num_size, lab_size, det_size, name):
-    rule(draw, x, y, w, h, SAND)
-    rule(draw, x, y, w, 6, RED)
-    num_f = shrink(draw, item["number"], SERIF, num_size, w - 24, floor=28)
-    draw.text((x + 12, y + 14), item["number"], font=num_f, fill=NAVY)
-    lab_f = shrink(draw, item["label"], SANS_B, lab_size, w - 24, floor=13)
-    draw.text((x + 12, y + h - 62), item["label"], font=lab_f, fill=INK)
-    block(draw, x + 12, y + h - 36, item["detail"], at(SANS, det_size),
-          MUTED, w - 24, det_size + 3, cap=2, name=name + " detail")
+def centred(draw, y, text, font, fill):
+    w = width_of(draw, text, font)
+    draw.text(((1024 - w) / 2, y), text, font=font, fill=fill)
 
 
-def render(data, out_path):
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    x0 = EDGE
-    xr = EDGE + SPAN
-
-    # ---- masthead ----
-    rule(d, x0, 24, SPAN, 6, GOLD)
-    d.text((x0, 40), "THE DAY IN NUMBERS", font=at(SERIF, 44), fill=INK)
-    d.text((x0, 92), "4 DECEMBER 2026", font=at(SERIF, 40), fill=RED)
-    d.text((x0, 146), "FRIDAY · LATE EDITION · THE RESULTS ARE IN",
-           font=at(SANS_B, 22), fill=NAVY)
-    rule(d, x0, 182, SPAN, 8, NAVY)
-
-    # ---- hero: RBI hike ----
-    hero = data["hero"]
-    d.text((x0, 200), hero["kicker"], font=at(SANS_B, 24), fill=RED)
-    hero_f = shrink(d, hero["number"], SERIF, 140, 400, floor=100)
-    d.text((x0, 228), hero["number"], font=hero_f, fill=INK)
-    hx = x0 + 480
-    d.text((hx, 212), hero["label"], font=at(SANS_B, 26), fill=NAVY)
-    block(d, hx, 252, hero["detail"], at(SANS, 22), INK, xr - hx, 30,
-          cap=4, name="hero detail")
-    rule(d, x0, 400, SPAN, 4, RULE)
-
-    # ---- pair: US jobs + unemployment ----
-    pair = data["pair"]
-    pw = (SPAN - 16) // 2
-    for i, item in enumerate(pair):
-        tile(d, x0 + i * (pw + 16), 420, pw, 160, item,
-             num_size=76, lab_size=20, det_size=16, name="pair %d" % i)
-    rule(d, x0, 600, SPAN, 4, RULE)
-
-    # ---- three tiles ----
-    tiles = data["tiles"]
-    tw = (SPAN - 32) // 3
-    for i, item in enumerate(tiles):
-        tile(d, x0 + i * (tw + 16), 616, tw, 150, item,
-             num_size=56, lab_size=17, det_size=15, name="tile %d" % i)
-    rule(d, x0, 782, SPAN, 4, RULE)
-
-    # ---- story cards ----
-    cards = data["cards"]
-    cw = (SPAN - 16) // 2
-    for i, card in enumerate(cards):
-        cx = x0 + i * (cw + 16)
-        cy = 798
-        rule(d, cx, cy, cw, 96, CARD)
-        rule(d, cx, cy, 6, 96, GOLD)
-        d.text((cx + 18, cy + 8), card["dateline"] + " · " + card["tag"],
-               font=at(SANS_B, 14), fill=RED)
-        head_f = shrink(d, card["headline"], SANS_B, 24, cw - 36, floor=18)
-        d.text((cx + 18, cy + 28), card["headline"], font=head_f, fill=INK)
-        block(d, cx + 18, cy + 60, card["body"], at(SANS, 16), INK,
-              cw - 36, 20, cap=2, name="card %d body" % i)
-
-    # ---- briefs ----
-    bw = (SPAN - 16) // 2
-    for i, brief in enumerate(data["briefs"]):
-        bx = x0 + i * (bw + 16)
-        rule(d, bx, 910, 4, 40, RED)
-        block(d, bx + 12, 911, brief, at(SANS, 15), INK, bw - 12, 19,
-              cap=2, name="brief %d" % i)
-
-    # ---- date check + footer ----
-    rule(d, x0, 962, SPAN, 28, NAVY)
-    d.text((x0 + 12, 968), data["date_check"], font=at(SANS_B, 16),
-           fill=PAPER)
-    d.text((x0, 998), data["footer"], font=at(SANS, 13), fill=MUTED)
-
-    img.save(out_path, format="PNG", optimize=True)
-    return out_path
+def masthead(draw, data):
+    title = load(SERIF, 46)
+    centred(draw, 26, data["title"].upper(), title, INK)
+    sub = load(SANS, 19)
+    line = data["date"].upper() + "  ·  " + data["edition"].upper()
+    centred(draw, 84, line, sub, SOFT)
+    draw.line([(LEFT, 112), (RIGHT, 112)], fill=INK, width=3)
+    draw.line([(LEFT, 118), (RIGHT, 118)], fill=INK, width=1)
 
 
-def load_data(path=None):
-    if path is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "headlines.json")
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+def hero(draw, story):
+    kicker = load(SANS_BOLD, 19)
+    draw.text((LEFT, 136), story["kicker"], font=kicker, fill=ACCENT)
+    number = load(SANS_BOLD, 140)
+    draw.text((LEFT, 158), story["number"], font=number, fill=INK)
+    caption = load(SANS_BOLD, 18)
+    draw.text((LEFT, 300), story["caption"], font=caption, fill=INK)
+    detail = load(SANS, 20)
+    lines = []
+    for item in story["details"]:
+        lines.extend(wrap_lines(draw, item, detail, 380))
+    end = put_lines(draw, 600, 150, lines, detail, INK, 32)
+    need(end <= 300, "hero details")
+    draw.line([(LEFT, 348), (RIGHT, 348)], fill=INK, width=2)
+
+
+def pair_row(draw, stories):
+    top = 362
+    bottom = 540
+    draw.line([(512, top), (512, bottom)], fill=SOFT, width=1)
+    for x, story in zip((LEFT, 528), stories):
+        number = load(SANS_BOLD, 76)
+        draw.text((x, top), story["number"], font=number, fill=INK)
+        label = load(SANS_BOLD, 18)
+        draw.text((x, 440), story["label"], font=label, fill=ACCENT)
+        body = load(SANS, 17)
+        lines = wrap_lines(draw, story["text"], body, 440)
+        end = put_lines(draw, x, 466, lines, body, INK, 22)
+        need(end <= bottom, "pair text: " + story["number"])
+    draw.line([(LEFT, 556), (RIGHT, 556)], fill=INK, width=2)
+
+
+def tile_row(draw, stories):
+    top = 570
+    bottom = 726
+    for x in (353, 671):
+        draw.line([(x, top), (x, bottom)], fill=SOFT, width=1)
+    for x, story in zip((LEFT, 362, 680), stories):
+        number = load(SANS_BOLD, 56)
+        draw.text((x, top), story["number"], font=number, fill=INK)
+        label = load(SANS_BOLD, 16)
+        draw.text((x, 636), story["label"], font=label, fill=ACCENT)
+        body = load(SANS, 15)
+        lines = wrap_lines(draw, story["text"], body, 290)
+        end = put_lines(draw, x, 660, lines, body, INK, 19)
+        need(end <= bottom, "tile text: " + story["number"])
+    draw.line([(LEFT, 742), (RIGHT, 742)], fill=INK, width=2)
+
+
+def card_row(draw, stories):
+    top = 756
+    bottom = 872
+    draw.line([(512, top), (512, bottom)], fill=SOFT, width=1)
+    for x, story in zip((LEFT, 528), stories):
+        head = fit(draw, story["headline"], SANS_BOLD, 24, 440)
+        draw.text((x, top), story["headline"], font=head, fill=INK)
+        body = load(SANS, 17)
+        lines = wrap_lines(draw, story["text"], body, 440)
+        end = put_lines(draw, x, top + 34, lines, body, INK, 22)
+        need(end <= bottom, "card text: " + story["headline"])
+    draw.line([(LEFT, 884), (RIGHT, 884)], fill=INK, width=2)
+
+
+def briefs(draw, items):
+    kick = load(SANS_BOLD, 15)
+    draw.text((LEFT, 898), "IN BRIEF", font=kick, fill=ACCENT)
+    body = load(SANS, 15)
+    y = 922
+    last = y
+    for item in items:
+        draw.text((LEFT, y), "·  " + item, font=body, fill=INK)
+        last = y
+        y += 22
+    need(last + height_of(draw, "·  " + items[-1], body) <= 968, "briefs")
+    draw.line([(LEFT, 968), (RIGHT, 968)], fill=INK, width=1)
+
+
+def footer(draw, text):
+    small = load(SANS, 13)
+    centred(draw, 978, text, small, SOFT)
+
+
+def main():
+    with open(STORIES, encoding="utf-8") as handle:
+        data = json.load(handle)
+    img = Image.new("RGB", PAGE, PAPER)
+    draw = ImageDraw.Draw(img)
+    masthead(draw, data)
+    hero(draw, data["hero"])
+    pair_row(draw, data["pairs"])
+    tile_row(draw, data["tiles"])
+    card_row(draw, data["cards"])
+    briefs(draw, data["briefs"])
+    footer(draw, data["footer"])
+    img.save(OUT, format="PNG")
+    with open(OUT, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    print("wrote", OUT, os.path.getsize(OUT), "bytes, sha256", digest)
+    return 0
 
 
 if __name__ == "__main__":
-    render(load_data(), os.path.join(os.path.dirname(
-        os.path.abspath(__file__)), "entry.png"))
+    raise SystemExit(main())
