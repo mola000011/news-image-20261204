@@ -1,7 +1,11 @@
 """Entrypoint for the news-image-20261204 entry.
 
-Copies the committed render (entry.png) into the current working
-directory and verifies the copy byte for byte. Standard library only.
+Copies the committed render (entry.png) into the output directory
+named by the MAKEFUN_OUTPUT_DIR environment variable (falling back
+to this file's own directory when the variable is unset), then
+verifies the copy byte for byte, by size, and by PNG dimensions.
+Standard library only; the copy target is the grader-writable
+output directory, never the read-only working directory.
 """
 
 import hashlib
@@ -33,7 +37,8 @@ def _png_size(path):
 
 
 def main():
-    dest = os.path.join(os.getcwd(), "entry.png")
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or HERE
+    dest = os.path.join(out_dir, "entry.png")
     if os.path.abspath(dest) != os.path.abspath(SOURCE):
         shutil.copyfile(SOURCE, dest)
     if _digest(SOURCE) != _digest(dest):
