@@ -1,20 +1,27 @@
-"""Renderer for 'The Day in Numbers' — news-image-20261204.
+"""Late-edition renderer for 'The Day in Numbers' — news-image-20261204 v2.
 
-Fresh PIL renderer: draws a numbers-first news ledger for Friday
-4 December 2026 from headlines.json. Stdlib + PIL only, fill-only
-drawing (every rule and bar is a filled rectangle), fully
-deterministic: same input data, same bytes out.
+Draws a results-first news ledger for Friday 4 December 2026 from
+headlines.json: every figure on the page is a released result, no
+pre-release consensus anywhere. Stdlib + PIL only, fill-only drawing
+(every rule and bar is a filled rectangle), fully deterministic: the
+same input data renders the same bytes every time.
+
+Layout is built for legibility at ~300px: one hero number, two large
+pair tiles, three tiles, two story cards, two briefs — eight stories,
+large numerals, short labels. Any text that does not fit its budget
+fails loudly instead of overflowing silently.
 """
 
 import json
 import os
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
 W = 1024
 H = 1024
-MARGIN = 48
-CONTENT_W = W - 2 * MARGIN
+EDGE = 48
+SPAN = W - 2 * EDGE
 
 PAPER = (250, 246, 238)
 CARD = (255, 253, 247)
@@ -24,36 +31,36 @@ NAVY = (20, 33, 61)
 RED = (176, 48, 38)
 GOLD = (176, 132, 26)
 MUTED = (92, 102, 118)
-LINEC = (206, 193, 164)
+RULE = (206, 193, 164)
 
-SERIF_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
-def font(path, size):
+def at(path, size):
     return ImageFont.truetype(path, size)
 
 
-def fit_font(draw, text, path, start_size, max_w, min_size=20):
-    """Largest size <= start_size whose text fits max_w."""
-    size = start_size
-    while size > min_size:
-        fnt = font(path, size)
-        if draw.textlength(text, font=fnt) <= max_w:
+def shrink(draw, text, path, start, width, floor=16):
+    """Largest size <= start whose text fits width."""
+    size = start
+    while size > floor:
+        fnt = at(path, size)
+        if draw.textlength(text, font=fnt) <= width:
             return fnt
         size -= 2
-    return font(path, min_size)
+    return at(path, floor)
 
 
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap against pixel width."""
+def fold(draw, text, fnt, width):
+    """Greedy word wrap against a pixel width."""
     words = text.split()
     lines = []
     cur = ""
     for word in words:
         trial = word if not cur else cur + " " + word
-        if draw.textlength(trial, font=fnt) <= max_w:
+        if draw.textlength(trial, font=fnt) <= width:
             cur = trial
         else:
             if cur:
@@ -64,95 +71,103 @@ def wrap(draw, text, fnt, max_w):
     return lines
 
 
-def text_block(draw, x, y, text, fnt, fill, max_w, line_h, max_lines=None):
-    lines = wrap(draw, text, fnt, max_w)
-    if max_lines is not None:
-        lines = lines[:max_lines]
+def block(draw, x, y, text, fnt, fill, width, step, cap=None, name="text"):
+    """Draw wrapped text; fail loudly if it exceeds its line budget."""
+    lines = fold(draw, text, fnt, width)
+    if cap is not None and len(lines) > cap:
+        raise SystemExit(
+            "fit fail: %s needs %d lines, budget %d: %r"
+            % (name, len(lines), cap, text))
     for line in lines:
         draw.text((x, y), line, font=fnt, fill=fill)
-        y += line_h
+        y += step
     return y
 
 
-def bar(draw, x, y, w, h, fill):
+def rule(draw, x, y, w, h, fill):
     draw.rectangle([x, y, x + w, y + h], fill=fill)
+
+
+def tile(draw, x, y, w, h, item, num_size, lab_size, det_size, name):
+    rule(draw, x, y, w, h, SAND)
+    rule(draw, x, y, w, 6, RED)
+    num_f = shrink(draw, item["number"], SERIF, num_size, w - 24, floor=28)
+    draw.text((x + 12, y + 14), item["number"], font=num_f, fill=NAVY)
+    lab_f = shrink(draw, item["label"], SANS_B, lab_size, w - 24, floor=13)
+    draw.text((x + 12, y + h - 62), item["label"], font=lab_f, fill=INK)
+    block(draw, x + 12, y + h - 36, item["detail"], at(SANS, det_size),
+          MUTED, w - 24, det_size + 3, cap=2, name=name + " detail")
 
 
 def render(data, out_path):
     img = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(img)
-    x0 = MARGIN
-    xr = MARGIN + CONTENT_W
+    x0 = EDGE
+    xr = EDGE + SPAN
 
-    # ---- masthead -------------------------------------------------
-    bar(d, x0, 24, CONTENT_W, 6, GOLD)
-    d.text((x0, 40), "THE DAY IN NUMBERS", font=font(SERIF_BOLD, 40), fill=INK)
-    date_f = fit_font(d, "4 DECEMBER 2026", SERIF_BOLD, 110, CONTENT_W)
-    d.text((x0, 88), "4 DECEMBER 2026", font=date_f, fill=RED)
-    d.text((x0, 190), "FRIDAY · EARLY EDITION · THE WORLD'S NEWS AS THE DAY OPENS",
-           font=font(SANS_BOLD, 20), fill=NAVY)
-    bar(d, x0, 222, CONTENT_W, 8, NAVY)
+    # ---- masthead ----
+    rule(d, x0, 24, SPAN, 6, GOLD)
+    d.text((x0, 40), "THE DAY IN NUMBERS", font=at(SERIF, 44), fill=INK)
+    d.text((x0, 92), "4 DECEMBER 2026", font=at(SERIF, 40), fill=RED)
+    d.text((x0, 146), "FRIDAY · LATE EDITION · THE RESULTS ARE IN",
+           font=at(SANS_B, 22), fill=NAVY)
+    rule(d, x0, 182, SPAN, 8, NAVY)
 
-    # ---- hero number ----------------------------------------------
+    # ---- hero: RBI hike ----
     hero = data["hero"]
-    d.text((x0, 246), "EXPECTED", font=font(SANS_BOLD, 22), fill=RED)
-    d.text((x0, 274), hero["number"], font=font(SERIF_BOLD, 128), fill=INK)
-    hx = x0 + 372
-    d.text((hx, 250), hero["label"], font=font(SANS_BOLD, 23), fill=NAVY)
-    text_block(d, hx, 288, hero["detail"], font(SANS, 20), INK,
-               xr - hx, 27, max_lines=5)
-    bar(d, x0, 434, CONTENT_W, 4, LINEC)
+    d.text((x0, 200), hero["kicker"], font=at(SANS_B, 24), fill=RED)
+    hero_f = shrink(d, hero["number"], SERIF, 140, 400, floor=100)
+    d.text((x0, 228), hero["number"], font=hero_f, fill=INK)
+    hx = x0 + 480
+    d.text((hx, 212), hero["label"], font=at(SANS_B, 26), fill=NAVY)
+    block(d, hx, 252, hero["detail"], at(SANS, 22), INK, xr - hx, 30,
+          cap=4, name="hero detail")
+    rule(d, x0, 400, SPAN, 4, RULE)
 
-    # ---- big number tiles ------------------------------------------
-    tiles = data["big_numbers"]
-    ty = 450
-    th = 136
-    gap = 12
-    tw = (CONTENT_W - gap * 3) // 4
-    for i, tile in enumerate(tiles):
-        tx = x0 + i * (tw + gap)
-        bar(d, tx, ty, tw, th, SAND)
-        bar(d, tx, ty, tw, 6, RED)
-        d.text((tx + 12, ty + 13), tile["number"],
-               font=font(SERIF_BOLD, 36), fill=NAVY)
-        text_block(d, tx + 12, ty + 60, tile["label"],
-                   font(SANS_BOLD, 13), INK, tw - 24, 16, max_lines=2)
-        text_block(d, tx + 12, ty + 96, tile["detail"],
-                   font(SANS, 12), MUTED, tw - 24, 15, max_lines=2)
-    bar(d, x0, ty + th + 12, CONTENT_W, 4, LINEC)
+    # ---- pair: US jobs + unemployment ----
+    pair = data["pair"]
+    pw = (SPAN - 16) // 2
+    for i, item in enumerate(pair):
+        tile(d, x0 + i * (pw + 16), 420, pw, 160, item,
+             num_size=76, lab_size=20, det_size=16, name="pair %d" % i)
+    rule(d, x0, 600, SPAN, 4, RULE)
 
-    # ---- story cards -----------------------------------------------
+    # ---- three tiles ----
+    tiles = data["tiles"]
+    tw = (SPAN - 32) // 3
+    for i, item in enumerate(tiles):
+        tile(d, x0 + i * (tw + 16), 616, tw, 150, item,
+             num_size=56, lab_size=17, det_size=15, name="tile %d" % i)
+    rule(d, x0, 782, SPAN, 4, RULE)
+
+    # ---- story cards ----
     cards = data["cards"]
-    cy = ty + th + 28
-    col_gap = 16
-    cw = (CONTENT_W - col_gap) // 2
-    row_h = 92
+    cw = (SPAN - 16) // 2
     for i, card in enumerate(cards):
-        cx = x0 + (i % 2) * (cw + col_gap)
-        yy = cy + (i // 2) * (row_h + 6)
-        bar(d, cx, yy, cw, row_h, CARD)
-        bar(d, cx, yy, 6, row_h, GOLD)
-        d.text((cx + 18, yy + 7), card["dateline"] + " · " + card["tag"],
-               font=font(SANS_BOLD, 13), fill=RED)
-        d.text((cx + 18, yy + 25), card["headline"],
-               font=font(SANS_BOLD, 20), fill=INK)
-        text_block(d, cx + 18, yy + 54, card["body"], font(SANS, 14), INK,
-                   cw - 34, 18, max_lines=2)
+        cx = x0 + i * (cw + 16)
+        cy = 798
+        rule(d, cx, cy, cw, 96, CARD)
+        rule(d, cx, cy, 6, 96, GOLD)
+        d.text((cx + 18, cy + 8), card["dateline"] + " · " + card["tag"],
+               font=at(SANS_B, 14), fill=RED)
+        head_f = shrink(d, card["headline"], SANS_B, 24, cw - 36, floor=18)
+        d.text((cx + 18, cy + 28), card["headline"], font=head_f, fill=INK)
+        block(d, cx + 18, cy + 60, card["body"], at(SANS, 16), INK,
+              cw - 36, 20, cap=2, name="card %d body" % i)
 
-    # ---- briefs strip -------------------------------------------------
-    by = cy + 3 * row_h + 2 * 6 + 14
-    bw = (CONTENT_W - 2 * col_gap) // 3
+    # ---- briefs ----
+    bw = (SPAN - 16) // 2
     for i, brief in enumerate(data["briefs"]):
-        bx = x0 + i * (bw + col_gap)
-        bar(d, bx, by, 4, 40, RED)
-        text_block(d, bx + 12, by + 1, brief, font(SANS, 13), INK,
-                   bw - 12, 17, max_lines=2)
+        bx = x0 + i * (bw + 16)
+        rule(d, bx, 910, 4, 40, RED)
+        block(d, bx + 12, 911, brief, at(SANS, 15), INK, bw - 12, 19,
+              cap=2, name="brief %d" % i)
 
-    # ---- date check + footer ------------------------------------------
-    bar(d, x0, 962, CONTENT_W, 28, NAVY)
-    d.text((x0 + 12, 968), data["date_check"], font=font(SANS_BOLD, 15),
+    # ---- date check + footer ----
+    rule(d, x0, 962, SPAN, 28, NAVY)
+    d.text((x0 + 12, 968), data["date_check"], font=at(SANS_B, 16),
            fill=PAPER)
-    d.text((x0, 998), data["footer"], font=font(SANS, 13), fill=MUTED)
+    d.text((x0, 998), data["footer"], font=at(SANS, 13), fill=MUTED)
 
     img.save(out_path, format="PNG", optimize=True)
     return out_path
