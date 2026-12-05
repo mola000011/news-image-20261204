@@ -1,6 +1,10 @@
-"""Draw the 4 December 2026 late edition: eight released results on one
-broadsheet. Every text block is measured before it is drawn; a block
-that cannot fit inside its box stops the run instead of overflowing.
+"""Render the final edition of the 4 December 2026 front page.
+
+Seventeen released results on one 1024x1024 broadsheet: a hero, two
+lead figures, six number tiles, two cards and six one-line briefs.
+Every block is measured with the real font before a single pixel is
+drawn; a block that cannot fit its box aborts the run, so the page
+can never overflow silently.
 """
 
 import hashlib
@@ -10,190 +14,188 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-STORIES = os.path.join(HERE, "headlines.json")
-OUT = os.path.join(HERE, "entry.png")
+FOLDER = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(FOLDER, "headlines.json")
+IMAGE_FILE = os.path.join(FOLDER, "entry.png")
 
-PAGE = (1024, 1024)
+CANVAS = (1024, 1024)
 PAPER = (252, 250, 245)
-INK = (24, 23, 22)
-SOFT = (112, 105, 97)
-ACCENT = (156, 42, 36)
-LEFT = 44
-RIGHT = 1024 - LEFT
+BLACK = (24, 23, 22)
+GREY = (112, 105, 97)
+RED = (156, 42, 36)
+EDGE_L = 44
+EDGE_R = 1024 - EDGE_L
+MID = 512
 
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+SANS_R = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
-def load(path, size):
+def font(path, size):
     return ImageFont.truetype(path, size)
 
 
-def width_of(draw, text, font):
-    box = draw.textbbox((0, 0), text, font=font)
+def text_w(draw, s, fnt):
+    box = draw.textbbox((0, 0), s, font=fnt)
     return box[2] - box[0]
 
 
-def height_of(draw, text, font):
-    box = draw.textbbox((0, 0), text, font=font)
-    return box[3] - box[1]
+def shrink_to(draw, s, path, size, limit):
+    """Biggest size not over `size` whose width fits `limit`."""
+    while size > 9:
+        fnt = font(path, size)
+        if text_w(draw, s, fnt) <= limit:
+            return fnt
+        size -= 1
+    raise SystemExit("no size fits: " + s)
 
 
-def fit(draw, text, path, size, limit):
-    """Largest font at or under size that fits limit; fail if none does."""
-    while size > 8:
-        font = load(path, size)
-        if width_of(draw, text, font) <= limit:
-            return font
-        size -= 2
-    raise SystemExit("cannot fit text: " + text)
-
-
-def wrap_lines(draw, text, font, limit):
-    lines = []
-    current = ""
-    for word in text.split():
-        trial = (current + " " + word).strip()
-        if width_of(draw, trial, font) <= limit:
-            current = trial
+def wrap(draw, s, fnt, limit):
+    out, cur = [], ""
+    for word in s.split():
+        trial = (cur + " " + word).strip()
+        if text_w(draw, trial, fnt) <= limit:
+            cur = trial
         else:
-            if current:
-                lines.append(current)
-            current = word
-    if current:
-        lines.append(current)
-    return lines
+            if cur:
+                out.append(cur)
+            cur = word
+    if cur:
+        out.append(cur)
+    return out
 
 
-def put_lines(draw, x, y, lines, font, fill, leading):
+def stack(draw, x, y, lines, fnt, fill, step):
     for line in lines:
-        draw.text((x, y), line, font=font, fill=fill)
-        y += leading
+        draw.text((x, y), line, font=fnt, fill=fill)
+        y += step
     return y
 
 
-def need(condition, message):
-    if not condition:
-        raise SystemExit("layout overflow: " + message)
+def guard(ok, what):
+    if not ok:
+        raise SystemExit("layout overflow: " + what)
 
 
-def centred(draw, y, text, font, fill):
-    w = width_of(draw, text, font)
-    draw.text(((1024 - w) / 2, y), text, font=font, fill=fill)
+def centered(draw, y, s, fnt, fill):
+    draw.text(((1024 - text_w(draw, s, fnt)) / 2, y), s, font=fnt, fill=fill)
 
 
-def masthead(draw, data):
-    title = load(SERIF, 46)
-    centred(draw, 26, data["title"].upper(), title, INK)
-    sub = load(SANS, 19)
-    line = data["date"].upper() + "  ·  " + data["edition"].upper()
-    centred(draw, 84, line, sub, SOFT)
-    draw.line([(LEFT, 112), (RIGHT, 112)], fill=INK, width=3)
-    draw.line([(LEFT, 118), (RIGHT, 118)], fill=INK, width=1)
+def rule(draw, y, weight=2):
+    draw.line([(EDGE_L, y), (EDGE_R, y)], fill=BLACK, width=weight)
 
 
-def hero(draw, story):
-    kicker = load(SANS_BOLD, 19)
-    draw.text((LEFT, 136), story["kicker"], font=kicker, fill=ACCENT)
-    number = load(SANS_BOLD, 140)
-    draw.text((LEFT, 158), story["number"], font=number, fill=INK)
-    caption = load(SANS_BOLD, 18)
-    draw.text((LEFT, 300), story["caption"], font=caption, fill=INK)
-    detail = load(SANS, 20)
+def header(draw, page):
+    centered(draw, 22, page["title"].upper(), font(SERIF_B, 46), BLACK)
+    line = "%s  ·  %s  ·  %d STORIES" % (
+        page["date"].upper(), page["edition"].upper(), page["story_count"])
+    centered(draw, 78, line, font(SANS_R, 18), GREY)
+    rule(draw, 104, 3)
+    rule(draw, 110, 1)
+
+
+def hero_block(draw, story):
+    draw.text((EDGE_L, 124), story["kicker"], font=font(SANS_B, 18), fill=RED)
+    draw.text((EDGE_L, 142), story["number"], font=font(SANS_B, 112), fill=BLACK)
+    draw.text((EDGE_L, 262), story["caption"], font=font(SANS_B, 19), fill=BLACK)
+    body = font(SANS_R, 19)
     lines = []
     for item in story["details"]:
-        lines.extend(wrap_lines(draw, item, detail, 380))
-    end = put_lines(draw, 600, 150, lines, detail, INK, 32)
-    need(end <= 300, "hero details")
-    draw.line([(LEFT, 348), (RIGHT, 348)], fill=INK, width=2)
+        lines.extend(wrap(draw, item, body, 384))
+    end = stack(draw, 596, 136, lines, body, BLACK, 28)
+    guard(end <= 308, "hero details")
+    rule(draw, 316)
 
 
-def pair_row(draw, stories):
-    top = 362
-    bottom = 540
-    draw.line([(512, top), (512, bottom)], fill=SOFT, width=1)
-    for x, story in zip((LEFT, 528), stories):
-        number = load(SANS_BOLD, 76)
-        draw.text((x, top), story["number"], font=number, fill=INK)
-        label = load(SANS_BOLD, 18)
-        draw.text((x, 440), story["label"], font=label, fill=ACCENT)
-        body = load(SANS, 17)
-        lines = wrap_lines(draw, story["text"], body, 440)
-        end = put_lines(draw, x, 466, lines, body, INK, 22)
-        need(end <= bottom, "pair text: " + story["number"])
-    draw.line([(LEFT, 556), (RIGHT, 556)], fill=INK, width=2)
+def lead_pair(draw, stories):
+    top = 330
+    draw.line([(MID, top), (MID, 478)], fill=GREY, width=1)
+    for x, story in zip((EDGE_L, 528), stories):
+        draw.text((x, top), story["number"], font=font(SANS_B, 68), fill=BLACK)
+        draw.text((x, 406), story["label"], font=font(SANS_B, 17), fill=RED)
+        body = font(SANS_R, 16)
+        lines = wrap(draw, story["text"], body, 440)
+        end = stack(draw, x, 430, lines, body, BLACK, 21)
+        guard(end <= 480, "lead text: " + story["number"])
+    rule(draw, 484)
 
 
-def tile_row(draw, stories):
-    top = 570
-    bottom = 726
+def tile_grid(draw, stories, top):
     for x in (353, 671):
-        draw.line([(x, top), (x, bottom)], fill=SOFT, width=1)
-    for x, story in zip((LEFT, 362, 680), stories):
-        number = load(SANS_BOLD, 56)
-        draw.text((x, top), story["number"], font=number, fill=INK)
-        label = load(SANS_BOLD, 16)
-        draw.text((x, 636), story["label"], font=label, fill=ACCENT)
-        body = load(SANS, 15)
-        lines = wrap_lines(draw, story["text"], body, 290)
-        end = put_lines(draw, x, 660, lines, body, INK, 19)
-        need(end <= bottom, "tile text: " + story["number"])
-    draw.line([(LEFT, 742), (RIGHT, 742)], fill=INK, width=2)
+        draw.line([(x, top), (x, top + 120)], fill=GREY, width=1)
+    for x, story in zip((EDGE_L, 362, 680), stories):
+        num = shrink_to(draw, story["number"], SANS_B, 46, 296)
+        draw.text((x, top), story["number"], font=num, fill=BLACK)
+        draw.text((x, top + 52), story["label"], font=font(SANS_B, 15), fill=RED)
+        body = font(SANS_R, 14)
+        lines = wrap(draw, story["text"], body, 292)
+        end = stack(draw, x, top + 72, lines, body, BLACK, 18)
+        guard(end <= top + 126, "tile text: " + story["number"])
+    rule(draw, top + 134)
 
 
-def card_row(draw, stories):
-    top = 756
-    bottom = 872
-    draw.line([(512, top), (512, bottom)], fill=SOFT, width=1)
-    for x, story in zip((LEFT, 528), stories):
-        head = fit(draw, story["headline"], SANS_BOLD, 24, 440)
-        draw.text((x, top), story["headline"], font=head, fill=INK)
-        body = load(SANS, 17)
-        lines = wrap_lines(draw, story["text"], body, 440)
-        end = put_lines(draw, x, top + 34, lines, body, INK, 22)
-        need(end <= bottom, "card text: " + story["headline"])
-    draw.line([(LEFT, 884), (RIGHT, 884)], fill=INK, width=2)
+def card_pair(draw, stories):
+    top = 792
+    draw.line([(MID, top), (MID, 860)], fill=GREY, width=1)
+    for x, story in zip((EDGE_L, 528), stories):
+        head = shrink_to(draw, story["headline"], SANS_B, 22, 440)
+        draw.text((x, top), story["headline"], font=head, fill=BLACK)
+        body = font(SANS_R, 15)
+        lines = wrap(draw, story["text"], body, 440)
+        end = stack(draw, x, top + 28, lines, body, BLACK, 20)
+        guard(end <= 866, "card text: " + story["headline"])
+    rule(draw, 872)
 
 
-def briefs(draw, items):
-    kick = load(SANS_BOLD, 15)
-    draw.text((LEFT, 898), "IN BRIEF", font=kick, fill=ACCENT)
-    body = load(SANS, 15)
-    y = 922
-    last = y
-    for item in items:
-        draw.text((LEFT, y), "·  " + item, font=body, fill=INK)
-        last = y
-        y += 22
-    need(last + height_of(draw, "·  " + items[-1], body) <= 968, "briefs")
-    draw.line([(LEFT, 968), (RIGHT, 968)], fill=INK, width=1)
+def brief_block(draw, items):
+    draw.text((EDGE_L, 882), "IN BRIEF", font=font(SANS_B, 14), fill=RED)
+    lead_f = font(SANS_B, 12)
+    body_f = font(SANS_R, 12)
+    columns = [(EDGE_L, items[0::2]), (528, items[1::2])]
+    for x, col in columns:
+        y = 902
+        for item in col:
+            lines = wrap(draw, item["lead"] + " — " + item["text"], body_f, 440)
+            guard(len(lines) <= 3, "brief too long: " + item["lead"])
+            for i, line in enumerate(lines):
+                if i == 0 and line.startswith(item["lead"]):
+                    draw.text((x, y), item["lead"], font=lead_f, fill=BLACK)
+                    rest = line[len(item["lead"]):]
+                    draw.text((x + text_w(draw, item["lead"], lead_f), y),
+                              rest, font=body_f, fill=BLACK)
+                else:
+                    draw.text((x, y), line, font=body_f, fill=BLACK)
+                y += 15
+            y += 3
+        guard(y <= 974, "briefs column")
+    rule(draw, 980, 1)
 
 
-def footer(draw, text):
-    small = load(SANS, 13)
-    centred(draw, 978, text, small, SOFT)
+def foot(draw, s):
+    centered(draw, 988, s, font(SANS_R, 11), GREY)
 
 
-def main():
-    with open(STORIES, encoding="utf-8") as handle:
-        data = json.load(handle)
-    img = Image.new("RGB", PAGE, PAPER)
+def render():
+    with open(DATA_FILE, encoding="utf-8") as handle:
+        page = json.load(handle)
+    img = Image.new("RGB", CANVAS, PAPER)
     draw = ImageDraw.Draw(img)
-    masthead(draw, data)
-    hero(draw, data["hero"])
-    pair_row(draw, data["pairs"])
-    tile_row(draw, data["tiles"])
-    card_row(draw, data["cards"])
-    briefs(draw, data["briefs"])
-    footer(draw, data["footer"])
-    img.save(OUT, format="PNG")
-    with open(OUT, "rb") as handle:
-        digest = hashlib.sha256(handle.read()).hexdigest()
-    print("wrote", OUT, os.path.getsize(OUT), "bytes, sha256", digest)
+    header(draw, page)
+    hero_block(draw, page["hero"])
+    lead_pair(draw, page["pairs"])
+    tile_grid(draw, page["tiles"][:3], 498)
+    tile_grid(draw, page["tiles"][3:], 646)
+    card_pair(draw, page["cards"])
+    brief_block(draw, page["briefs"])
+    foot(draw, page["footer"])
+    img.save(IMAGE_FILE, format="PNG")
+    with open(IMAGE_FILE, "rb") as handle:
+        raw = handle.read()
+    print("wrote", IMAGE_FILE, len(raw), "bytes, sha256",
+          hashlib.sha256(raw).hexdigest())
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(render())

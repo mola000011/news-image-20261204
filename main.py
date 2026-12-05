@@ -1,11 +1,11 @@
-"""Entrypoint for the news-image-20261204 entry.
+"""Entry point for the news-image-20261204 final-edition entry.
 
-Copies the committed render (entry.png) into the output directory
-named by the MAKEFUN_OUTPUT_DIR environment variable (falling back
-to this file's own directory when the variable is unset), then
-verifies the copy byte for byte, by size, and by PNG dimensions.
-Standard library only; the copy target is the grader-writable
-output directory, never the read-only working directory.
+The grader runs this program twice with no network. It copies the
+committed front page (entry.png, stored beside this file) into the
+directory named by MAKEFUN_OUTPUT_DIR — or, when that variable is
+unset, into this file's own directory — and then proves the copy is
+sound: identical digest, within the 1 MiB cap, and a 1024x1024 PNG.
+Only the standard library is used.
 """
 
 import hashlib
@@ -14,44 +14,48 @@ import shutil
 import struct
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCE = os.path.join(HERE, "entry.png")
-LIMIT = 1024 * 1024
+BASE = os.path.dirname(os.path.abspath(__file__))
+PAGE = os.path.join(BASE, "entry.png")
+BYTE_CAP = 1024 * 1024
+EXPECTED = (1024, 1024)
 
 
-def _digest(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(65536), b""):
-            h.update(block)
-    return h.hexdigest()
+def digest_of(path):
+    hasher = hashlib.sha256()
+    with open(path, "rb") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
-def _png_size(path):
-    with open(path, "rb") as handle:
-        head = handle.read(33)
-    if head[:8] != b"\x89PNG\r\n\x1a\n":
+def png_dimensions(path):
+    with open(path, "rb") as stream:
+        header = stream.read(33)
+    if header[:8] != b"\x89PNG\r\n\x1a\n":
         return None
-    width, height = struct.unpack(">II", head[16:24])
-    return (width, height)
+    return struct.unpack(">II", header[16:24])
 
 
-def main():
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or HERE
-    dest = os.path.join(out_dir, "entry.png")
-    if os.path.abspath(dest) != os.path.abspath(SOURCE):
-        shutil.copyfile(SOURCE, dest)
-    if _digest(SOURCE) != _digest(dest):
-        print("entry.png copy mismatch", file=sys.stderr)
+def run():
+    target_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or BASE
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, "entry.png")
+    if os.path.abspath(target) != os.path.abspath(PAGE):
+        shutil.copyfile(PAGE, target)
+    if digest_of(target) != digest_of(PAGE):
+        print("copied page differs from the committed page", file=sys.stderr)
         return 1
-    if os.path.getsize(dest) > LIMIT:
-        print("entry.png exceeds 1 MiB", file=sys.stderr)
+    if os.path.getsize(target) > BYTE_CAP:
+        print("page exceeds the 1 MiB cap", file=sys.stderr)
         return 1
-    if _png_size(dest) != (1024, 1024):
-        print("entry.png is not 1024x1024", file=sys.stderr)
+    if png_dimensions(target) != EXPECTED:
+        print("page is not a 1024x1024 PNG", file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run())
